@@ -21,8 +21,9 @@ The plist is signed (shortcut_io.save_shortcut) to a hidden tmp file next to `ta
 Gates run in this order; the first failure stops the build:
 
     1 audit_wiring   audit_wiring.audit_actions on the read-back actions; any ERROR (C1–C6) stops.
-    2 coverage       qa=builtin only: ac_coverage.py --spec <product>/specs/PRD.md --cases <product>/specs/ac-matrix.md
-                     when both exist; non-zero stops. No specs/PRD.md stops, naming its path (the target's own
+    2 named          qa=builtin only: ac_coverage.py --spec <product>/specs/PRD.md --cases <product>/specs/ac-matrix.md
+                     when both exist: every AC is named by a case row (no test result is read); non-zero stops.
+                     No specs/PRD.md stops, naming its path (the target's own
                      folder + specs/PRD.md when no product folder is found) and both routes: the shortcut-spec
                      skill, or your own spec saved as specs/PRD.md. PRD.md present, no ac-matrix.md → one INFO line
                      naming the matrix and the next step (shortcut-qa skill); the build goes on.
@@ -36,6 +37,14 @@ Gates run in this order; the first failure stops the build:
 "product" = nearest ancestor directory of `target` that contains `specs/` or `scripts/`.
 "source" = `source=` if given, else `target` if it already exists, else none (every identifier counts as new).
 All pass → os.replace(tmp, target). Any stop → GateError (exit 1), target untouched, tmp removed.
+
+## Acceptance (qa=builtin, after the write)
+
+`ac_coverage.py --results --product <product>` reads the matrix's recorded result for each AC on the written file.
+Exit 0 → the build ends `✅ wrote`. Non-zero → the checker's per-AC output is printed and the last line of the build
+is `⚠️ written, not accepted: N of M ACs have no pass on this build` (a checker error or a matrix not in results format
+gets its own wording; a skipped gate 2 or 3 is listed on that line). The file is still written and the import dialog
+still opens, because a device can only test an installed build. This script's exit code stays 0: read the last line.
 
 ## Delivery
 
@@ -198,39 +207,44 @@ def _gate_audit(actions: list) -> None:
     print(f'  ✅ 1 audit_wiring: 0 ERROR, {len(warns)} WARN')
 
 
-def _gate_coverage(product: pathlib.Path | None, qa: str, folder: pathlib.Path) -> None:
-    """`folder` = the target's directory: where specs/PRD.md belongs when no product folder is found."""
+def _gate_named(product: pathlib.Path | None, qa: str, folder: pathlib.Path) -> str | None:
+    """`folder` = the target's directory: where specs/PRD.md belongs when no product folder is found.
+    Returns a label when the gate was skipped (it is listed on the not-accepted line), else None."""
     if qa != 'builtin':
-        print(f'  ℹ️ 2 coverage gate not run: qa = {qa}')
-        return
+        print(f'  ℹ️ 2 named gate not run: qa = {qa}')
+        return None
     prd, matrix = (product / 'specs/PRD.md', product / 'specs/ac-matrix.md') if product else (None, None)
     if not (prd and prd.is_file()):
-        raise GateError(f'❌ gate 2 coverage: qa = builtin needs {prd or folder / "specs/PRD.md"}, and it is '
+        raise GateError(f'❌ gate 2 named: qa = builtin needs {prd or folder / "specs/PRD.md"}, and it is '
                         'missing. Add the spec one of two ways, then build again:\n'
                         '   - run the shortcut-spec skill (it interviews you and writes specs/PRD.md)\n'
                         '   - or save your own spec as specs/PRD.md with stories as `### US-n` and acceptance '
                         'criteria as `**ACm …**` lines')
     if not matrix.is_file():
-        print(f'  ℹ️ 2 coverage gate skipped: missing {matrix}\n       matrix: run the shortcut-qa skill')
-        return
-    _run([sys.executable, str(AC_COVERAGE), '--spec', str(prd), '--cases', str(matrix)], '2 coverage')
+        print(f'  ℹ️ 2 named gate skipped: missing {matrix}\n       matrix: run the shortcut-qa skill')
+        return 'gate 2 (no ac-matrix.md)'
+    _run([sys.executable, str(AC_COVERAGE), '--spec', str(prd), '--cases', str(matrix)], '2 named')
+    return None
 
 
-def _gate_regression(product: pathlib.Path | None, regression: str | None, tmp: pathlib.Path, cfg: dict) -> None:
+def _gate_regression(product: pathlib.Path | None, regression: str | None, tmp: pathlib.Path, cfg: dict) -> str | None:
+    """Returns a label when the gate was skipped (it is listed on the not-accepted line), else None."""
     qa = cfg['qa']
     regression = regression or (cfg.get('regression_cmd') if qa == 'own' else None)
     if regression:
         cmds = [shlex.split(regression) + [str(tmp)]]
     elif qa == 'none':
-        print('  ℹ️ 3 qa = none: wiring audit only — no coverage or regression gate ran')
-        return
+        print('  ℹ️ 3 qa = none: wiring audit only — no named, regression or acceptance gate ran')
+        return None
     else:
         scripts = sorted((product / 'scripts').glob('*regression*.py')) if product else []
         cmds = [[sys.executable, str(s), str(tmp)] for s in scripts]
     if not cmds:
         print('  ℹ️ 3 regression gate skipped: no regression command and no <product>/scripts/*regression*.py')
+        return 'gate 3 (no regression script)'
     for cmd in cmds:
         _run(cmd, '3 regression')
+    return None
 
 
 def _gate_corpus(actions: list, source_ids: set, tmp: pathlib.Path) -> None:
@@ -244,6 +258,32 @@ def _gate_corpus(actions: list, source_ids: set, tmp: pathlib.Path) -> None:
         raise GateError(f'❌ gate 4 real-sample: no real sample of {", ".join(missing)} — export a shortcut '
                         'that uses it into the corpus first (shortcut_action_index.py --list / --dump)')
     print(f'  ✅ 4 real-sample: {len(new)} new identifier(s) all have samples')
+
+
+def _acceptance(product: pathlib.Path | None, qa: str, skipped: list) -> str | None:
+    """qa=builtin, after the write: `ac_coverage.py --results --product <product>` on the written file.
+    Prints the checker's per-AC output. Returns None when every AC passed or the check does not apply, else the
+    last line of the build (`⚠️ written, not accepted: …`)."""
+    if qa != 'builtin' or product is None:
+        return None
+    r = subprocess.run([sys.executable, str(AC_COVERAGE), '--results', '--product', str(product)],
+                       capture_output=True, text=True, env={**os.environ, 'SHORTCUT_KIT_SCRIPTS': str(HERE)})
+    text = (r.stdout + r.stderr).strip()
+    m = re.search(r'results:\s*(\d+)/(\d+)\s+passed', text)
+    if r.returncode == 0:
+        print('  ✅ acceptance: ac_coverage.py --results exit 0' + (f' · {m.group(0)}' if m else ''))
+        return None
+    print('\n'.join(f'  {ln}' for ln in text[-2500:].splitlines()))
+    if r.returncode == 1 and m:
+        what = f'{int(m.group(2)) - int(m.group(1))} of {m.group(2)} ACs have no pass on this build'
+    elif r.returncode == 3:
+        what = ('specs/ac-matrix.md is not in results format (columns Covers, File, Build, Result): migrate it, '
+                'then run every AC on this build')
+    else:
+        last = text.splitlines()[-1] if text else 'no output'
+        what = (f'ac_coverage.py --results exited {r.returncode} with no "results: N/M passed" line ({last}); '
+                'no AC counts as passed')
+    return f'⚠️ written, not accepted: {what}' + (f' · skipped: {", ".join(skipped)}' if skipped else '')
 
 
 def _interactive() -> bool:
@@ -275,19 +315,21 @@ def write(actions_or_plist, target, *, feature: str, source=None, regression: st
     tmp = target.with_name(f'.{target.stem}.build-{uuid.uuid4().hex[:8]}{target.suffix}')
     product = product_dir(target)
     print(f'build {target.name} (product: {product or "none"} · qa = {cfg["qa"]} from {cfg["path"]})')
+    skipped = []
     try:
         save_shortcut(plist, tmp)
         actions = open_shortcut(tmp)['WFWorkflowActions']
         _gate_audit(actions)
-        _gate_coverage(product, cfg['qa'], target.parent)
-        _gate_regression(product, regression, tmp, cfg)
+        skipped.append(_gate_named(product, cfg['qa'], target.parent))
+        skipped.append(_gate_regression(product, regression, tmp, cfg))
         _gate_corpus(actions, source_ids, tmp)
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
 
     md5 = plist_md5(actions)
-    print(f'✅ wrote {target} · plist md5 {md5}\n   after import you will see: {feature}')
+    not_accepted = _acceptance(product, cfg['qa'], [s for s in skipped if s])
+    print(f'{"written" if not_accepted else "✅ wrote"} {target} · plist md5 {md5}\n   after import you will see: {feature}')
     cmd = ['open', '-a', 'Shortcuts', str(target)]
     import replace_old  # here, not at the top: it imports this module
     if _interactive():
@@ -299,12 +341,15 @@ def write(actions_or_plist, target, *, feature: str, source=None, regression: st
               f'then import: {replace_old.retry(target.stem, target)}')
     else:
         print(f'   not opening (non-interactive run); to import: {shlex.join(cmd)}')
+    if not_accepted:
+        print(not_accepted)
     return md5
 
 
 # ── selftest ─────────────────────────────────────────────────────────────────
 
 def selftest() -> int:
+    global AC_COVERAGE
     import shutil
     import tempfile
     ok = True
@@ -348,7 +393,7 @@ def selftest() -> int:
     check('locate returns the unique match', locate(acts, lambda a: a['WFWorkflowActionIdentifier'] == SETVAR) == 1)
 
     tmp = pathlib.Path(tempfile.mkdtemp(prefix='shortcut_build_selftest_')).resolve()
-    saved_env, saved_stdin, saved_cwd = dict(os.environ), sys.stdin, os.getcwd()
+    saved_env, saved_stdin, saved_cwd, saved_ac = dict(os.environ), sys.stdin, os.getcwd(), AC_COVERAGE
     try:
         os.chdir(tmp)                         # config lookup must not reach the caller's project
         cfg_file = tmp / CONFIG
@@ -361,6 +406,21 @@ def selftest() -> int:
             'import pathlib, sys\n'
             f'pathlib.Path({str(reg_log)!r}).write_text(sys.argv[1])\n'
             f'sys.exit(1 if pathlib.Path({str(fail_flag)!r}).exists() else 0)\n')
+        # Stub of `ac_coverage.py --results` (the real checker is not under test here): "<exit>|<text>" in
+        # results_mode, default "exit 0, 8/8 passed"; the text goes to stderr on exit 2 and 3 (as the real checker
+        # does), else stdout. Every --results call is logged. Other modes exit 0 silently.
+        results_mode, results_log = tmp / 'results_mode.txt', tmp / 'results_calls.txt'
+        stub_checker = tmp / 'stub_ac_coverage.py'
+        stub_checker.write_text(
+            'import pathlib, sys\n'
+            'if "--results" not in sys.argv:\n'
+            '    sys.exit(0)\n'
+            f'pathlib.Path({str(results_log)!r}).open("a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+            f'mode = pathlib.Path({str(results_mode)!r})\n'
+            'code, _, out = (mode.read_text() if mode.exists() else "0|results: 8/8 passed").partition("|")\n'
+            'print(out, file=sys.stderr if code in ("2", "3") else sys.stdout)\n'
+            'sys.exit(int(code))\n')
+        AC_COVERAGE = stub_checker
         shim = tmp / 'bin'
         shim.mkdir()
         (shim / 'open').write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(calls))}\n')
@@ -403,8 +463,8 @@ def selftest() -> int:
         check('audit_wiring on the signed file: 0 ERROR', not [m for lv, m in audit(target) if lv == 'ERROR'])
         check('regression stub ran against the tmp file, not the target',
               reg_log.exists() and pathlib.Path(reg_log.read_text()).name.startswith('.T.build-'))
-        check('coverage gate INFO line names only ac-matrix.md',
-              f'coverage gate skipped: missing {prod}/specs/ac-matrix.md\n' in log and 'PRD.md' not in log, log)
+        check('named gate INFO line names only ac-matrix.md',
+              f'named gate skipped: missing {prod}/specs/ac-matrix.md\n' in log and 'PRD.md' not in log, log)
         check(f'open called exactly once with the target (calls={n_calls()})',
               calls.exists() and calls.read_text().splitlines() == [f'-a Shortcuts {target}'])
         check('md5 + feature line printed', f'plist md5 {plist_md5(acts)}' in log and 'selftest feature line' in log)
@@ -460,7 +520,7 @@ def selftest() -> int:
             check(f'{label}: {"lands, open 1×" if want_pass else "blocked, target byte-identical, open 0×"}',
                   passed == want_pass and want in log and n_calls() == n0 + want_pass
                   and (want_pass or md5f(target) == before), log)
-        print('=== coverage gate (qa=builtin; entrypoint=cli) ===')
+        print('=== named gate (qa=builtin; entrypoint=cli) ===')
         cfg_file.write_text('{"qa": "builtin"}')
         prd_stub.unlink()
         target.unlink()
@@ -488,8 +548,41 @@ def selftest() -> int:
         prd_stub.write_text('# spec stub\n')
         passed, log = build(plist, {'CLAUDE_CODE_ENTRYPOINT': 'cli'})
         check('PRD.md present, no ac-matrix.md: INFO names only the matrix + shortcut-qa, build not blocked',
-              passed and f'coverage gate skipped: missing {prod}/specs/ac-matrix.md\n' in log
+              passed and f'named gate skipped: missing {prod}/specs/ac-matrix.md\n' in log
               and 'spec:' not in log and 'matrix: run the shortcut-qa skill' in log, log)
+
+        print('=== acceptance after the write (qa=builtin; entrypoint=cli; checker stubbed; no ac-matrix.md, so gate 2 is skipped) ===')
+        for label, mode, want, shown in (
+                ('some ACs without a pass (exit 1)', '1|US-1/AC3 not run\nresults: 5/8 passed',
+                 '⚠️ written, not accepted: 3 of 8 ACs have no pass on this build · skipped: gate 2 (no ac-matrix.md)',
+                 '  US-1/AC3 not run'),
+                ('matrix not in results format (exit 3)', '3|not in results format: no Result column',
+                 '⚠️ written, not accepted: specs/ac-matrix.md is not in results format', '  not in results format: no Result column'),
+                ('checker error (exit 2)', '2|no such file',
+                 '⚠️ written, not accepted: ac_coverage.py --results exited 2', '  no such file')):
+            results_mode.write_text(mode)
+            results_log.unlink(missing_ok=True)
+            n0 = n_calls()
+            passed, log = build(plist, {'CLAUDE_CODE_ENTRYPOINT': 'cli'})
+            last = log.strip().splitlines()[-1]
+            check(f'{label}: file written, open 1x, final line is the not-accepted line, no "✅ wrote", checker output shown',
+                  passed and target.is_file() and n_calls() == n0 + 1 and last.startswith(want)
+                  and '✅ wrote' not in log and shown in log, f'last line: {last!r}\n{log}')
+            check(f'{label}: checker called as --results --product <product>',
+                  results_log.exists() and results_log.read_text().strip() == f'--results --product {prod}')
+        results_mode.unlink()
+        passed, log = build(plist, {'CLAUDE_CODE_ENTRYPOINT': 'cli'})
+        check('checker exits 0: "✅ wrote", no not-accepted line',
+              passed and '✅ wrote' in log and 'not accepted' not in log and '⚠️' not in log, log)
+        cfg_file.write_text('{"qa": "none"}')
+        results_mode.write_text('1|results: 0/8 passed')
+        results_log.unlink(missing_ok=True)
+        passed, log = build(plist, {'CLAUDE_CODE_ENTRYPOINT': 'cli'})
+        check('qa=none: checker not called, "✅ wrote"',
+              passed and not results_log.exists() and '✅ wrote' in log and 'not accepted' not in log, log)
+        results_mode.unlink()
+        cfg_file.write_text('{"qa": "builtin"}')
+
         shutil.rmtree(prod / 'specs')
         cfg_file.unlink()
         before, n0 = md5f(target), n_calls()
@@ -497,6 +590,7 @@ def selftest() -> int:
         check(f'no {CONFIG}: blocked before signing with the setup command, target byte-identical, open 0×',
               not passed and 'doctor.py' in log and '--setup --qa' in log and md5f(target) == before and n_calls() == n0, log)
     finally:
+        AC_COVERAGE = saved_ac
         os.chdir(saved_cwd)
         os.environ.clear()
         os.environ.update(saved_env)
@@ -516,12 +610,16 @@ def main() -> None:
                '  {"qa": "builtin"|"own"|"none"[, "regression_cmd": CMD]}; no file → no build, setup command printed\n'
                'gates, in order (first failure stops; target untouched, tmp removed, exit 1):\n'
                '  1 audit_wiring  any ERROR (C1–C6) on the signed, read-back file\n'
-               '  2 coverage      qa=builtin: ac_coverage.py on <product>/specs/PRD.md + ac-matrix.md; no PRD.md → stop,\n'
+               '  2 named         qa=builtin: ac_coverage.py on <product>/specs/PRD.md + ac-matrix.md (every AC named by a\n'
+               '                  case row, no result read); no PRD.md → stop,\n'
                '                  naming its path and both routes (shortcut-spec skill, or your own specs/PRD.md);\n'
                '                  PRD.md but no ac-matrix.md → INFO line naming the matrix and the shortcut-qa skill\n'
                '  3 regression    --regression CMD, else qa=own → regression_cmd, qa=builtin → <product>/scripts/\n'
                '                  *regression*.py (tmp path appended); none found → INFO line; qa=none → INFO line\n'
                '  4 real-sample   each action identifier not in the source file needs ≥1 corpus sample\n'
+               'acceptance (qa=builtin, after the write): ac_coverage.py --results --product <product>; unless every AC has\n'
+               '  a pass on the written file, the last line is "⚠️ written, not accepted: N of M ACs have no pass on this\n'
+               '  build" (the file is still written and opened; the exit code stays 0)\n'
                'product = nearest ancestor of TARGET containing specs/ or scripts/.\n'
                'delivery: prints plist md5 + --feature; runs `open -a Shortcuts TARGET` only when interactive\n'
                '(CLAUDE_CODE_ENTRYPOINT=cli, or unset with a TTY; never with SHORTCUT_NO_OPEN=1), else prints it;\n'

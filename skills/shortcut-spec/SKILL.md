@@ -4,6 +4,7 @@ description: "Asks the user one question list up front about a planned Apple Sho
 when_to_use: "Requests to write, draft or review the spec or PRD of a shortcut in Apple Shortcuts before it is built, or to turn a shortcut idea into acceptance criteria. Also on these literal tokens: specs/PRD.md, PRD, acceptance criteria, Apple Shortcuts."
 ---
 
+
 <!-- The idea of attaching a best guess to each interview question comes from the interview-me skill of addyosmani/agent-skills (MIT License). -->
 
 # shortcut-spec — from a shortcut idea to an approved `specs/PRD.md`

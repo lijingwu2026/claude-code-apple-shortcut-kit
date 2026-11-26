@@ -54,12 +54,33 @@ and usage do not match" and is no longer silently dropped — the exit code coun
 the report names each one. This is not "uncovered" (uncovered means "the axes are right,
 that combination was just not chosen"); it means **this coverage reading itself cannot be
 trusted**: leaving out an axis declaration = a smaller universe = easier false green.
+
+## `--results --product <dir>` sub-mode (a third question: did each AC pass on the file that ships?)
+
+`<dir>` holds `specs/PRD.md` (AC definitions: the same parser and 0-AC guard as the first mode) and
+`specs/ac-matrix.md`. The matrix must be in **results format**: a table whose header has columns named exactly
+`Covers`, `File`, `Build`, `Result` (other columns are allowed and ignored). `File` is relative to `<dir>`; `Build`
+is that file's plist md5 when it was tested, compared with the current `shortcut_build.plist_md5` (imported, not
+copied) of the file's `WFWorkflowActions`; `Result` starts with `✅ pass`, `❌ fail` or `⬜ not run`.
+
+- AC references are read only from the `Covers` cell: a mention in any other cell does not count.
+- An AC passes only if it has at least one row, every row is `✅ pass`, every row's `Build` equals the current md5
+  of its `File`, and every pass cell holds a non-empty `「…」` quote. The quote is checked for form, not truth.
+- Rows whose `File` is under `probes/` never count. A row whose first cell is struck through is void. Tables inside
+  code fences are not read.
+- stdout: `<US-n/ACm> <passed|stale|not run|failed|missing quote|not covered>` per AC (first match wins in the order
+  failed, not run, stale, missing quote), then `results: N/M passed` and a footer. Reasons for exit 2 and 3 go to stderr.
+- Exit code: 0 every AC passed · 1 at least one did not (not a count) · 2 fail-closed error (missing PRD or matrix,
+  0 ACs, unparseable matrix, unknown File, unrecognised Result, unreadable .shortcut) · 3 the matrix is not in
+  results format (the migration case).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -401,6 +422,180 @@ def report_pairs(res: dict) -> None:
         "\n  ⚠️  This tool only checks which 2-way pairs the selected cells miss, not whether the axes are cut the right way,"
         "\n     and it generates no new cases (it is not a PICT replacement). All green = no silent gaps in the selected cells, ≠ the combinations are generated."
     )
+
+
+# ── --results: did each AC pass on the file that ships? (see module docstring, "--results sub-mode") ──────
+RESULTS_COLS = ("Covers", "File", "Build", "Result")
+RESULT_WORDS = (("✅ pass", "pass"), ("❌ fail", "fail"), ("⬜ not run", "not run"))
+QUOTE = re.compile(r"「\s*[^\s」][^」]*」")  # a non-empty 「…」; its content is not judged
+SEP_CELL = re.compile(r":?-+:?")
+RESULTS_NOTE = "note: the 「…」 quote is checked for form, not truth"
+
+
+class ResultsError(Exception):
+    """A fail-closed reading error (exit 2): the PRD, the matrix or a .shortcut cannot be read as it claims."""
+
+
+class NotResultsFormat(Exception):
+    """The matrix exists but has no table with the four result columns (exit 3, the migration case)."""
+
+
+def _results_scripts_dir() -> Path:
+    """The folder holding shortcut_build.py: next to this script, or `scripts/` four levels up."""
+    here = Path(__file__).resolve()
+    candidates = [here.parent]
+    if len(here.parents) > 4:
+        candidates.append(here.parents[4] / "automation" / "scripts")
+    for d in candidates:
+        if (d / "shortcut_build.py").is_file():
+            return d
+    raise ResultsError("shortcut_build.py not found next to this script or in ./")
+
+
+def _plist_md5_of_file(path: Path) -> str:
+    """Current plist md5 of a .shortcut = `shortcut_build.plist_md5` (imported, not copied) over the file's WFWorkflowActions,
+    the value shortcut_build.py prints as `plist md5 …` after a write."""
+    sys.path.append(str(_results_scripts_dir()))
+    from shortcut_build import open_shortcut, plist_md5  # noqa: E402
+
+    return plist_md5(open_shortcut(path)["WFWorkflowActions"])
+
+
+def _split_row(line: str) -> list[str]:
+    """Table row → cells; keeps empty interior cells (column positions must not shift) and honours `\\|`."""
+    s = line.strip()
+    s = s[1:] if s.startswith("|") else s
+    s = s[:-1] if s.endswith("|") and not s.endswith("\\|") else s
+    return [c.strip() for c in re.split(r"(?<!\\)\|", s)]
+
+
+def parse_results_matrix(path: Path) -> list[dict]:
+    """→ the live rows [{line, case, covers, file, build, result}] of every results-format table in the matrix.
+    A table = consecutive `|` lines outside code fences. Raises NotResultsFormat when no table has the four columns,
+    ResultsError when one has them but cannot be read."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except UnicodeDecodeError as e:
+        raise ResultsError(f"{path.name} is not valid UTF-8 ({e.reason})") from e
+    blocks: list[list[tuple[int, str]]] = []
+    in_fence, prev = False, -9
+    for no, line in enumerate(lines, 1):
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence or not line.lstrip().startswith("|"):
+            continue
+        if no != prev + 1:
+            blocks.append([])
+        blocks[-1].append((no, line))
+        prev = no
+
+    rows: list[dict] = []
+    found = False
+    for block in blocks:
+        hdr = _split_row(block[0][1])
+        if not all(c in hdr for c in RESULTS_COLS):
+            continue
+        found = True
+        if any(hdr.count(c) > 1 for c in RESULTS_COLS):
+            raise ResultsError(f"line {block[0][0]}: a result column name appears twice in the header")
+        if len(block) < 2 or not all(SEP_CELL.fullmatch(c) for c in _split_row(block[1][1])):
+            raise ResultsError(f"line {block[0][0]}: the header has no separator row (|---|---|…) under it")
+        for no, line in block[2:]:
+            cells = _split_row(line)
+            if len(cells) != len(hdr):
+                raise ResultsError(f"line {no}: {len(cells)} cells but the header has {len(hdr)}")
+            if _is_struck(cells[0]):
+                continue  # a row whose first cell is struck through is void (same convention as the naming mode)
+            rows.append({"line": no, "case": cells[0], **{c.lower(): cells[hdr.index(c)] for c in RESULTS_COLS}})
+    if not found:
+        raise NotResultsFormat(f"{path.name} has no table whose header has the columns {', '.join(RESULTS_COLS)}")
+    return rows
+
+
+def _ac_verdict(rows: list[dict]) -> str:
+    """One AC's rows → passed | stale | not run | failed | missing quote | not covered (first match wins, in this order)."""
+    if not rows:
+        return "not covered"
+    kinds = {r["kind"] for r in rows}
+    if "fail" in kinds:
+        return "failed"
+    if "not run" in kinds:
+        return "not run"
+    if not all(r["fresh"] for r in rows):
+        return "stale"
+    if not all(r["quote"] for r in rows):
+        return "missing quote"
+    return "passed"
+
+
+def run_results(product: Path, md5_of=None) -> dict:
+    """→ {'verdicts': {ac: verdict}, 'phantom': [ac…]}. `md5_of(path)` defaults to the plist md5 of a real .shortcut (the selftest passes a stand-in)."""
+    md5_of = md5_of or _plist_md5_of_file
+    prd, matrix = product / "specs" / "PRD.md", product / "specs" / "ac-matrix.md"
+    for p in (prd, matrix):
+        if not p.is_file():
+            raise ResultsError(f"missing {p}")
+    acs = parse_spec(prd)
+    if not acs:
+        raise ResultsError(NO_AC_MSG)
+    rows = parse_results_matrix(matrix)
+
+    per_ac: dict[str, list[dict]] = {ac: [] for ac in acs}
+    phantom: set[str] = set()
+    md5s: dict[str, str] = {}
+    for r in rows:
+        raw = r["file"].strip().strip("`").strip()
+        if not raw:
+            raise ResultsError(f"line {r['line']}: File is empty")
+        rel = os.path.normpath(raw)
+        if os.path.isabs(rel) or rel == ".." or rel.startswith(".." + os.sep):
+            raise ResultsError(f"line {r['line']}: File {raw!r} is outside the product folder")
+        if rel.split(os.sep)[0] == "probes":
+            continue  # a probe is a diagnostic, never a deliverable: it never makes an AC pass
+        path = product / rel
+        if not path.is_file():
+            raise ResultsError(f"line {r['line']}: File {raw!r} does not exist under {product}")
+        res = STRIKE.sub(" ", r["result"]).strip()
+        kind = next((k for word, k in RESULT_WORDS if res.startswith(word)), None)
+        if kind is None:
+            raise ResultsError(f"line {r['line']}: Result must start with ✅ pass, ❌ fail or ⬜ not run, got {r['result']!r}")
+        fresh = True
+        if kind == "pass":
+            if rel not in md5s:
+                try:
+                    md5s[rel] = md5_of(path)
+                except Exception as e:
+                    raise ResultsError(f"cannot read the plist md5 of {raw}: {type(e).__name__}: {e}") from e
+            fresh = r["build"].strip().strip("`").strip().lower() == md5s[rel].lower()
+        row = {"kind": kind, "fresh": fresh, "quote": bool(QUOTE.search(res))}
+        for ac in _refs_in(STRIKE.sub(" ", r["covers"])):  # AC references come from the Covers cell only
+            if ac in per_ac:
+                per_ac[ac].append(row)
+            else:
+                phantom.add(ac)
+    return {"verdicts": {ac: _ac_verdict(v) for ac, v in per_ac.items()}, "phantom": sorted(phantom)}
+
+
+def results_main(product: Path, md5_of=None) -> int:
+    """Print the verdicts and return the exit code: 0 all passed · 1 some AC did not · 2 reading error · 3 matrix not in results format."""
+    try:
+        res = run_results(product, md5_of)
+    except NotResultsFormat as e:
+        print(f"not in results format: {e}", file=sys.stderr)
+        return 3
+    except Exception as e:  # fail closed: a crash must never surface as exit 1 ("some AC did not pass") or 0
+        print(f"error: {e if isinstance(e, ResultsError) else f'{type(e).__name__}: {e}'}", file=sys.stderr)
+        return 2
+    verdicts = res["verdicts"]
+    for ac, v in verdicts.items():
+        print(f"{ac} {v}")
+    n_pass = sum(1 for v in verdicts.values() if v == "passed")
+    print(f"results: {n_pass}/{len(verdicts)} passed")
+    print(RESULTS_NOTE)
+    if res["phantom"]:
+        print(f"warning: Covers names ACs the PRD does not define: {', '.join(res['phantom'])}", file=sys.stderr)
+    return 0 if n_pass == len(verdicts) else 1
 
 
 # ── selftest (positive / zero false positives / destroy / prose does not count / waiver) ──────
@@ -755,8 +950,176 @@ def _selftest_pairs() -> bool:
     return ok
 
 
+# ── selftest for --results (every verdict word, every exit code, the Covers-only rule, per-file md5) ─────
+RES_PRD = "### US-1 — 甲\n**AC1 一**\n**AC2 二**\n"
+RES_HDR = "| Case | Covers | Who | File | Build | Result |\n|---|---|---|---|---|---|\n"
+RES_NOTE = "note: the 「…」 quote is checked for form, not truth"
+
+
+def _res_row(case: str, covers: str, file: str, build: str, result: str, who: str = "the user") -> str:
+    return f"| {case} | {covers} | {who} | {file} | {build} | {result} |\n"
+
+
+def _selftest_results() -> bool:
+    import contextlib
+    import io
+    import plistlib
+    import subprocess
+    import tempfile
+
+    ok = True
+    A, B, P = (hashlib.md5(x).hexdigest() for x in (b"A", b"B", b"P"))
+    OLD = "0" * 32
+    PASS = "✅ pass — 「ok」"
+    NOTRUN = "⬜ not run"
+
+    def fake_md5(p: Path) -> str:  # stand-in for the plist md5 of a real .shortcut: here the fixture file is its own "plist"
+        return hashlib.md5(p.read_bytes()).hexdigest()
+
+    def case(label: str, matrix, code: int, lines=(), err: str = "", prd=RES_PRD) -> None:
+        nonlocal ok
+        with tempfile.TemporaryDirectory() as td:
+            prod = Path(td)
+            (prod / "specs").mkdir()
+            (prod / "probes").mkdir()
+            (prod / "a.shortcut").write_bytes(b"A")
+            (prod / "b.shortcut").write_bytes(b"B")
+            (prod / "probes" / "p.shortcut").write_bytes(b"P")
+            if prd is not None:
+                (prod / "specs" / "PRD.md").write_text(prd, encoding="utf-8")
+            if isinstance(matrix, str):
+                (prod / "specs" / "ac-matrix.md").write_text(matrix, encoding="utf-8")
+            elif matrix is not None:
+                (prod / "specs" / "ac-matrix.md").write_bytes(matrix)
+            out, errb = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errb):
+                got = results_main(prod, md5_of=fake_md5)
+        got_lines = out.getvalue().splitlines()
+        good = got == code and all(x in got_lines for x in lines) and err in errb.getvalue()
+        if code in (2, 3):
+            good = good and out.getvalue() == ""  # a reading error prints no AC lines a caller could mistake for a verdict
+        if good:
+            print(f"  ✅ {label}: exit {code}" + (f", stdout has {list(lines)}" if lines else ""))
+        else:
+            print(f"  ❌ {label}: expected exit {code} + {list(lines)} + stderr~{err!r}; got exit {got}, "
+                  f"stdout={got_lines}, stderr={errb.getvalue().strip()!r}")
+            ok = False
+
+    def table(*rows: str) -> str:
+        return RES_HDR + "".join(rows)
+
+    r = _res_row
+    # R1 all pass → 0, with the exact stdout contract (one line per AC, summary, footer)
+    case("R1 all pass", table(r("C1", "US-1 AC1", "a.shortcut", A, PASS), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         0, ["US-1/AC1 passed", "US-1/AC2 passed", "results: 2/2 passed", RES_NOTE])
+    # R2 an AC with a pass row and a not-run row is not passed
+    case("R2 pass + not run", table(r("C1", "US-1 AC1", "a.shortcut", A, PASS), r("C1b", "US-1 AC1", "a.shortcut", "—", NOTRUN),
+                                    r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         1, ["US-1/AC1 not run", "US-1/AC2 passed", "results: 1/2 passed"])
+    # R3 pass + fail
+    case("R3 pass + fail", table(r("C1", "US-1 AC1", "a.shortcut", A, PASS), r("C1b", "US-1 AC1", "a.shortcut", A, "❌ fail — timer did not start"),
+                                 r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         1, ["US-1/AC1 failed"])
+    # R4 pass recorded on an older build → stale
+    case("R4 pass on an older md5", table(r("C1", "US-1 AC1", "a.shortcut", OLD, PASS), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         1, ["US-1/AC1 stale"])
+    # R5 a pass without a 「」 quote → missing quote, including when the Who column says machine; control: quote + machine passes
+    case("R5a pass without quote", table(r("C1", "US-1 AC1", "a.shortcut", A, "✅ pass"), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         1, ["US-1/AC1 missing quote"])
+    case("R5b pass without quote, Who = machine",
+         table(r("C1", "US-1 AC1", "a.shortcut", A, "✅ pass — it works", who="machine"), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         1, ["US-1/AC1 missing quote"])
+    case("R5c quote only in struck-through text / empty 「」",
+         table(r("C1", "US-1 AC1", "a.shortcut", A, "✅ pass ~~「ok」~~"), r("C2", "US-1 AC2", "a.shortcut", A, "✅ pass — 「」")),
+         1, ["US-1/AC1 missing quote", "US-1/AC2 missing quote"])
+    case("R5d control: Who = machine with a quote still passes",
+         table(r("C1", "US-1 AC1", "a.shortcut", A, PASS, who="machine"), r("C2", "US-1 AC2", "a.shortcut", A, PASS, who="machine")),
+         0, ["results: 2/2 passed"])
+    # R6 an AC named only in the Result (or Case) cell, not in Covers → not covered
+    case("R6 AC named outside Covers",
+         table(r("C1 (US-1 AC2)", "US-1 AC1", "a.shortcut", A, "✅ pass — 「ok」, also covers US-1 AC2")),
+         1, ["US-1/AC1 passed", "US-1/AC2 not covered"])
+    # R7 the only pass is under probes/ → never counts (also when the probe file no longer exists)
+    case("R7a only pass under probes/",
+         table(r("P1", "US-1 AC1", "probes/p.shortcut", P, PASS), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         1, ["US-1/AC1 not covered"])
+    case("R7b probe row whose file is gone is ignored, not an error",
+         table(r("P1", "US-1 AC1", "probes/gone.shortcut", P, PASS), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         1, ["US-1/AC1 not covered"])
+    # R8 a row naming a second File is judged against that file's md5
+    case("R8a second file with its own md5 passes",
+         table(r("C1", "US-1 AC1", "a.shortcut", A, PASS), r("C5", "US-1 AC1", "b.shortcut", B, PASS), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         0, ["US-1/AC1 passed"])
+    case("R8b second file recorded with the first file's md5 is stale",
+         table(r("C1", "US-1 AC1", "a.shortcut", A, PASS), r("C5", "US-1 AC1", "b.shortcut", A, PASS), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         1, ["US-1/AC1 stale"])
+    # R9 fail-closed reading errors → 2
+    good_row = r("C1", "US-1 AC1", "a.shortcut", A, PASS)
+    case("R9a 0 ACs in the PRD", table(good_row), 2, err=NO_AC_MSG, prd="### US-1 — 甲\n- AC-1: 一\n")
+    case("R9b unparseable matrix (row with an extra cell)", table(good_row, "| C2 | US-1 AC2 | the user | a.shortcut | x | y | " + PASS + " |\n"),
+         2, err="line 4")
+    case("R9c unknown File", table(r("C1", "US-1 AC1", "nope.shortcut", A, PASS)), 2, err="nope.shortcut")
+    case("R9d File outside the product", table(r("C1", "US-1 AC1", "../a.shortcut", A, PASS)), 2, err="outside")
+    case("R9e missing PRD", table(good_row), 2, err="PRD.md", prd=None)
+    case("R9f missing matrix", None, 2, err="ac-matrix.md")
+    case("R9g unknown Result value", table(r("C1", "US-1 AC1", "a.shortcut", A, "🟡 partial")), 2, err="Result")
+    case("R9h matrix that is not UTF-8", b"\xff\xfe| Covers |\n", 2)
+    case("R9i results header with no separator row", RES_HDR.splitlines()[0] + "\n" + good_row, 2, err="separator")
+    # R10 matrix exists but is not in results format → 3
+    case("R10a old-format matrix", "| Case | Covers | Steps | Pass when | Who | Status |\n|---|---|---|---|---|---|\n"
+                                   "| C1 | US-1 AC1 | s | p | the user | ⬜ not run |\n", 3)
+    case("R10b matrix with no table", "# matrix\nnothing here\n", 3)
+    case("R10c header missing one of the four names (Build absent)",
+         "| Case | Covers | File | Result |\n|---|---|---|---|\n| C1 | US-1 AC1 | a.shortcut | " + PASS + " |\n", 3)
+    # R11 voided rows and code fences
+    case("R11a a row whose first cell is struck through is void",
+         table(r("C1", "US-1 AC1", "a.shortcut", A, PASS), r("~~C1b~~", "US-1 AC1", "a.shortcut", "—", NOTRUN), r("C2", "US-1 AC2", "a.shortcut", A, PASS)),
+         0, ["US-1/AC1 passed"])
+    case("R11b a table inside a code fence is not read",
+         table(r("C1", "US-1 AC1", "a.shortcut", A, PASS)) + "\n```\n" + table(r("X", "US-1 AC2", "a.shortcut", A, PASS)) + "```\n",
+         1, ["US-1/AC1 passed", "US-1/AC2 not covered"])
+
+    # R12 end to end with a real signed .shortcut and the real CLI: the Build must equal the plist md5 of the file's actions
+    if not Path("/usr/bin/shortcuts").exists():
+        print("  ⚪ R12 skipped: /usr/bin/shortcuts not found (the plist md5 of a .shortcut can only be read on macOS)")
+    else:
+        sys.path.insert(0, str(_results_scripts_dir()))
+        from shortcut_io import save_shortcut  # type: ignore[import-not-found]
+
+        def actions_md5(actions: list) -> str:  # independent of shortcut_build.plist_md5: same formula, written out
+            return hashlib.md5(plistlib.dumps(actions, fmt=plistlib.FMT_BINARY)).hexdigest()
+
+        def sign(path: Path, text: str) -> str:
+            acts = [{"WFWorkflowActionIdentifier": "is.workflow.actions.comment", "WFWorkflowActionParameters": {"WFCommentActionText": text}}]
+            save_shortcut({"WFWorkflowActions": acts, "WFWorkflowClientVersion": "1", "WFWorkflowTypes": [],
+                           "WFWorkflowInputContentItemClasses": [], "WFWorkflowIcon": {"WFWorkflowIconStartColor": 1, "WFWorkflowIconGlyphNumber": 1}}, path)
+            return actions_md5(acts)
+
+        def cli(prod: Path):
+            return subprocess.run([sys.executable, str(Path(__file__).resolve()), "--results", "--product", str(prod)], capture_output=True, text=True)
+
+        with tempfile.TemporaryDirectory() as td:
+            prod = Path(td)
+            (prod / "specs").mkdir()
+            (prod / "specs" / "PRD.md").write_text("### US-1 — 甲\n**AC1 一**\n", encoding="utf-8")
+            md5_v1 = sign(prod / "x.shortcut", "v1")
+            (prod / "specs" / "ac-matrix.md").write_text(table(r("C1", "US-1 AC1", "x.shortcut", md5_v1, PASS)), encoding="utf-8")
+            p1 = cli(prod)
+            md5_v2 = sign(prod / "x.shortcut", "v2")  # the file changes after the test: the recorded Build must go stale
+            p2 = cli(prod)
+            if p1.returncode == 0 and "US-1/AC1 passed" in p1.stdout and p2.returncode == 1 and "US-1/AC1 stale" in p2.stdout and md5_v1 != md5_v2:
+                print("  ✅ R12 real .shortcut via the CLI: Build = plist md5 → exit 0; file re-signed with a changed action → exit 1, stale")
+            else:
+                print(f"  ❌ R12 failed: before change exit={p1.returncode} {p1.stdout.strip()!r} {p1.stderr.strip()!r}; "
+                      f"after change exit={p2.returncode} {p2.stdout.strip()!r} {p2.stderr.strip()!r}")
+                ok = False
+
+    print("\n  " + ("✅ results selftest all passed" if ok else "❌ results selftest has failures"))
+    return ok
+
+
 def selftest() -> int:
-    ok = _selftest_ac() and _selftest_pairs()
+    ok = _selftest_ac() and _selftest_pairs() and _selftest_results()
     return 0 if ok else 1
 
 
@@ -773,10 +1136,21 @@ def main() -> int:
     )
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--results", action="store_true", help="switch to the --results sub-mode (did each AC pass on the current build?)")
+    ap.add_argument("--product", help="for --results: product dir holding specs/PRD.md and specs/ac-matrix.md")
     a = ap.parse_args()
 
     if a.selftest:
         return selftest()
+
+    if a.results:
+        if not a.product:
+            ap.error("--results requires --product")
+        if a.json:
+            ap.error("--json is not supported with --results")
+        return results_main(Path(a.product))
+    if a.product:
+        ap.error("--product is only used with --results")
 
     if a.pairs:
         if not a.matrix:

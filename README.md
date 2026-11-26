@@ -16,7 +16,9 @@ Claude Code builds any Apple Shortcut for you, and keeps it working through ever
 ## What you get
 
 - **Describe a shortcut in plain words.** Claude Code writes the `.shortcut` file, signs it and opens the import dialog.
-- **Every later change goes through the same tests.** A file that fails a test is never saved, so it never reaches your phone.
+- **Every later change goes through the same tests.** A file that fails a build check is never saved. With builtin
+  QA, a saved file counts as accepted only when every acceptance criterion in your spec has a recorded pass on that exact
+  file; until then the build says "written, not accepted".
 - **No guessed action settings.** Shortcuts does not check an action's settings, and a wrong one only fails when the
   shortcut runs. Claude Code copies each action's settings from a real example: your own shortcuts, Apple's sample
   shortcuts, or the examples bundled with the plugin. With no shortcuts of your own, it has examples for about 80
@@ -27,13 +29,14 @@ https://github.com/user-attachments/assets/7b0f2fc5-8acb-4b82-951f-79fe07427c21
 ## How the kit builds and updates a shortcut
 
 The same flow runs for a new shortcut and for every change after it. You describe what you want, Claude Code writes
-the spec, and you approve it. Then Claude Code builds, tests and saves on its own, and only hands the file over when
-every test passes.
+the spec, and you approve it. Then Claude Code builds and runs the build checks on its own, and saves the file only
+when they pass. It then tests the acceptance criteria on the saved file: it runs the ones your Mac can judge and gives
+you the steps for the rest. The change is done when every criterion has a recorded pass.
 
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/change-flow-static.svg">
-  <img src="docs/change-flow.svg" width="100%" alt="You describe a new shortcut or a change. 0 Claude Code writes the spec with the shortcut-spec skill and you approve specs/PRD.md. Then Claude Code, on its own: 1 builds or edits it with the shortcut-dev skill, shortcut_action_index.py, the action library and shortcut_io.py; 2 tests it with shortcut_build.py running audit_wiring.py, ac_coverage.py with test cases from the shortcut-qa skill, your regression script and the real-sample check; 3 saves the signed file with shortcut_build.py only when every test passes. A failed test saves nothing; it fixes and retests. You click Add and use it on your iPhone. Before the first build, doctor.py sets up your tests.">
+  <img src="docs/change-flow.svg" width="100%" alt="You describe a new shortcut or a change. 0 Claude Code writes the spec with the shortcut-spec skill and you approve specs/PRD.md. Then Claude Code, on its own: 1 builds or edits it with the shortcut-dev skill, shortcut_action_index.py, the action library and shortcut_io.py; 2 tests it with shortcut_build.py running audit_wiring.py, ac_coverage.py with test cases from the shortcut-qa skill, your regression script and the real-sample check; 3 saves the signed file with shortcut_build.py only when the build checks pass. A failed check saves nothing; it fixes and retests. You click Add, run the cases your Mac cannot judge, and the change is done when every acceptance criterion has a recorded pass. Before the first build, doctor.py sets up your tests.">
 </picture>
 
 Approving the spec is something Claude Code asks you for: an instruction to it, not a build check. With builtin tests,
@@ -55,11 +58,11 @@ One line per file. What each one changes compared with Claude Code on its own is
 | 1 Build | `scripts/build_action_library.py` | Optional: builds a larger local library from ShortcutsBench ([More examples](#more-examples-optional)) |
 | 1 Build | `scripts/probe_cleanup.py` | Deletes the `probe-` test shortcuts; its helper `kit-cleanup-probes` needs one **Add** click |
 | 1 Build | `scripts/shortcut_io.py` | Reads and writes `.shortcut` files (`--tree`, `--prompts`) |
-| 2 Test, 3 Save | `scripts/shortcut_build.py` | Runs every test, then signs, saves and opens the import dialog |
+| 2 Test, 3 Save | `scripts/shortcut_build.py` | Runs the build checks, then signs, saves and opens the import dialog; ends "written, not accepted" until every acceptance criterion has a pass on the saved file |
 | 3 Save | `scripts/replace_old.py` | Deletes the old copy before an update is imported; its helper `kit-replace-old` needs one **Add** click |
 | 2 Test | `scripts/audit_wiring.py` | Checks the wiring between steps |
-| 2 Test | `scripts/ac_coverage.py` | Checks that every acceptance criterion has a test (builtin QA) |
-| 2 Test | `skills/shortcut-qa`, `templates/regression_template.py` | Turns acceptance criteria into test cases and starts your regression script |
+| 2 Test | `scripts/ac_coverage.py` | Checks that every acceptance criterion has a case row; with `--results`, that each has a recorded pass on the current build (builtin QA) |
+| 2 Test | `skills/shortcut-qa`, `templates/regression_template.py` | Turns acceptance criteria into test cases, records each case's result in the matrix, and starts your regression script |
 | First time | `scripts/doctor.py` | Checks your Mac and records which tests every build runs |
 | Reference | `docs/apple_shortcuts_dev_protocol.md` | What the Shortcuts platform can and can't do |
 | Reference | `docs/feishu-bitable.md` | How a shortcut writes records to Feishu (Lark) Bitable |
@@ -75,9 +78,9 @@ The left column describes what Claude Code does on its own; it is not a measured
 | **A new action** | Written from memory | The build refuses an action type new to the file that has no real example in your shortcuts, Apple's samples or the kit's examples (the real-sample check) |
 | **A setting value** | Written from memory. Shortcuts doesn't check settings and `shortcuts sign` signs anyway, so a wrong value shows up only when it runs | The skill has Claude Code look the value up in real examples first. With none, it reads the allowed values from Apple's action catalog, then offers to test one on your Mac or asks you to export a sample. This is an instruction to Claude Code, not a build check |
 | **Wiring between steps** | Not checked. A step pointing at an output that isn't there, or a placeholder one position off after an emoji, still signs | The wiring audit (`audit_wiring.py`) runs before saving; a failure saves nothing |
-| **Tests on every build** | Whatever Claude Code thinks of | The QA you chose. **builtin**: every acceptance criterion in `specs/PRD.md` has a case in `specs/ac-matrix.md` (`ac_coverage.py`), and your `scripts/*regression*.py` pass; without `specs/PRD.md` the build stops and saves nothing, and until `specs/ac-matrix.md` exists the coverage check is skipped and the build says so. **own**: your test command passes. **none**: the wiring audit and real-sample check only, and every build says so. Nothing then checks your acceptance criteria or regression script, so a broken feature shows up only when it runs on your iPhone |
+| **Tests on every build** | Whatever Claude Code thinks of | The QA you chose. **builtin**: every acceptance criterion in `specs/PRD.md` has a case row in `specs/ac-matrix.md` (`ac_coverage.py`), and your `scripts/*regression*.py` pass; without `specs/PRD.md` the build stops and saves nothing, and until `specs/ac-matrix.md` exists the naming check is skipped and the build says so. After saving, `ac_coverage.py --results` reads each case's recorded result in that matrix, and the build ends "written, not accepted" until every criterion has a pass on that exact file. **own**: your test command passes. **none**: the wiring audit and real-sample check only, and every build says so. Nothing then checks your acceptance criteria or regression script, so a broken feature shows up only when it runs on your iPhone |
 | **First-time setup** | — | `doctor.py` checks the Mac and records which tests every build runs |
-| **Installing** | `shortcuts` has run, list, view and sign, and no import | The import dialog opens once every test passes; you click **Add** |
+| **Installing** | `shortcuts` has run, list, view and sign, and no import | The import dialog opens once the build checks pass; you click **Add** |
 | **Updating** | Importing again adds a second shortcut with the same name, and `shortcuts run <name>` then fails | The old copy is deleted first (one **Delete** click), then the import dialog opens |
 | **Test shortcuts** | Stay in your library; `shortcuts` has no delete | `probe_cleanup.py` deletes the `probe-` ones (one **Delete** click) and checks that nothing else went |
 | **More examples** | — | `build_action_library.py` builds a larger local library from ShortcutsBench, for your own use |
@@ -110,8 +113,9 @@ web API, so it can work as a small app on your iPhone. The example below uses th
    and appends it to the result". Shortcuts the kit built are already in your project folder. To change one you made
    in the Shortcuts app, export it there first (Share → Export File); macOS has no command that reads a shortcut out
    of the app.
-5. Claude Code edits the file, runs the tests, and opens the import dialog only when all pass. Click **Add**. With
-   iCloud sync on for Shortcuts, it appears on your iPhone.
+5. Claude Code edits the file, runs the build checks, and opens the import dialog only when they pass. Click **Add**.
+   With iCloud sync on for Shortcuts, it appears on your iPhone. Then run the cases Claude Code could not judge on your
+   Mac, using the steps it gives you; the change is done when every acceptance criterion has a pass.
 
 The skills read the plugin's protocol from the plugin folder, which is outside your project folder, so Claude Code
 may ask before that read. Allow it, or run `/add-dir "<plugin folder>"` once per session so it doesn't ask.
@@ -126,10 +130,11 @@ python3 "<plugin folder>/scripts/doctor.py" --setup   # which tests every build 
 Which tests every build runs:
 
 - **own**: your own test command runs on every build.
-- **builtin**: checks that your spec's acceptance criteria are all covered, and runs your `scripts/*regression*.py` if
-  there is one. It needs `specs/PRD.md` with acceptance criteria, written with the `shortcut-spec` skill or brought
-  from your own tool (step 3); the `shortcut-qa` skill derives `specs/ac-matrix.md` from them. Without `specs/PRD.md`
-  the build stops and saves nothing.
+- **builtin**: checks that every acceptance criterion has a case row, and runs your `scripts/*regression*.py` if there
+  is one. After saving, it reads each case's recorded result in `specs/ac-matrix.md`; the build is accepted only when
+  every criterion has a pass on that exact file. It needs `specs/PRD.md` with acceptance criteria, written with the
+  `shortcut-spec` skill or brought from your own tool (step 3); the `shortcut-qa` skill derives `specs/ac-matrix.md`
+  from them. Without `specs/PRD.md` the build stops and saves nothing.
 - **none**: wiring audit and real-sample check only; every build says so. Without tests, nothing checks the spec's
   acceptance criteria or your regression script, so a change can break a feature and you see it only when it runs on
   your iPhone.

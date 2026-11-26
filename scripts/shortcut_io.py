@@ -38,6 +38,7 @@ CLI (quick look at the structure; changes nothing):
 Dependencies: `/usr/bin/aea` · `/usr/bin/yaa` · `/usr/bin/shortcuts` · `openssl` (all ship with macOS)
 """
 import argparse
+import base64
 import pathlib
 import plistlib
 import struct
@@ -54,10 +55,16 @@ def _pubkey_pem(shortcut: pathlib.Path, tmp: pathlib.Path) -> pathlib.Path:
     if raw[:4] != b'AEA1':
         raise ValueError(f'not an AEA1 archive: {raw[:4]!r}')
     auth_size = struct.unpack('<I', raw[8:12])[0]
-    chain = plistlib.loads(raw[12:12 + auth_size])['SigningCertificateChain']
+    auth = plistlib.loads(raw[12:12 + auth_size])
+    pem = tmp / 'leaf.pem'
+    if 'SigningCertificateChain' not in auth:
+        # `-m people-who-know-me` files carry no chain, only a bare 65-byte P-256 key: wrap it as SPKI.
+        spki = bytes.fromhex('3059301306072a8648ce3d020106082a8648ce3d030107034200') + bytes(auth['SigningPublicKey'])
+        pem.write_bytes(b'-----BEGIN PUBLIC KEY-----\n' + base64.encodebytes(spki) + b'-----END PUBLIC KEY-----\n')
+        return pem
+    chain = auth['SigningCertificateChain']
     der = tmp / 'leaf.der'
     der.write_bytes(bytes(chain[0]))          # chain[0] = leaf
-    pem = tmp / 'leaf.pem'
     pem.write_bytes(subprocess.run(
         ['openssl', 'x509', '-inform', 'DER', '-in', str(der), '-pubkey', '-noout'],
         check=True, capture_output=True).stdout)

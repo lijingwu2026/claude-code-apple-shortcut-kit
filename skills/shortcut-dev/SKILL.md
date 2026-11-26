@@ -2,7 +2,6 @@
 name: shortcut-dev
 description: "Routes Apple Shortcuts work to the right source and tool: the platform protocol, the setting-value lookup in real examples, the wiring audit, and the write-gate that tests and signs a .shortcut file before opening the import dialog. Use when creating or editing a .shortcut file, adding an action or setting the shortcut has not used before, diagnosing a shortcut that signs but fails on the device, or making a shortcut write to Feishu (Lark) Bitable or another web API."
 when_to_use: "Requests to create, change or debug a shortcut in Apple Shortcuts (the Shortcuts app on Mac or iPhone). Also on these literal tokens: .shortcut, .wflow, WFWorkflowActions, WFWorkflowMinimumClientVersion, WFTextTokenString, shortcut_io.py, audit_wiring.py, shortcut_action_index.py."
-scripts_routing: "NO — the four scripts already live in ${CLAUDE_PLUGIN_ROOT}/scripts/ (shortcut_io / audit_wiring / shortcut_action_index / shortcut_build); this skill only routes and creates no new script"
 metadata:
   requires:
     bins: ["python3"]
@@ -79,7 +78,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/shortcut_io.py" --tree "<absolute path of
 
 → Fill: insertion point = after action number ______
 
-**Writing a patch script**: import the helpers (`tok` / `var` / `out` / `setvar` / `locate` …) from `${CLAUDE_PLUGIN_ROOT}/scripts/shortcut_build.py`, and write to disk only through its `write()`. Its write-gate runs four checks on the temp file before `os.replace`: audit_wiring, ac_coverage, the regression script, and the real-sample check on action identifiers the source file does not already use; for the order and the INFO lines run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/shortcut_build.py" --help`. Do not paste another copy of `tok()` into the script: the old copy counts the `￼` offset by code point, which goes out of alignment after an emoji. Read protocol §7.7 before writing any `WFTextTokenString` by hand.
+**Writing a patch script**: import the helpers (`tok` / `var` / `out` / `setvar` / `locate` …) from `${CLAUDE_PLUGIN_ROOT}/scripts/shortcut_build.py`, and write to disk only through its `write()`. Its write-gate runs four checks on the temp file before `os.replace`: audit_wiring, the matrix naming check (`ac_coverage.py`: every AC has a case row, not a result), the regression script, and the real-sample check on action identifiers the source file does not already use. After the write it runs `ac_coverage.py --results` and ends `⚠️ written, not accepted` unless every AC has a pass on that file; for the order and the INFO lines run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/shortcut_build.py" --help`. Do not paste another copy of `tok()` into the script: the old copy counts the `￼` offset by code point, which goes out of alignment after an emoji. Read protocol §7.7 before writing any `WFTextTokenString` by hand.
 
 **③ Wiring (Required — run after writing to disk; if nothing was written this time, fill "not written")**
 
@@ -95,18 +94,18 @@ Each tool's epilog says which tier to run and what boundary the tool itself admi
 
 After ①②③ are all green, some of the remaining acceptance items will always need a real device. **Do not file a whole item as "🔴 on device"** —
 an acceptance item containing ≥2 **separable judgments** → triage sub-item by sub-item, and leave to the user only the cells that really need the device.
-Many halves of a "device only" item are **structural facts** (whether a branch contains a write action / whether there is a screen-type action between two steps) that can be read statically on the Mac.
+Many halves of a "device only" item are **structural facts** (whether a branch contains a write action / whether there is a screen-type action between two steps) that can be read statically on the Mac. A static reading settles an AC only when the AC itself states that structure; for an AC about what happens when the shortcut runs, "settled on the Mac" means a headless run whose output proves it.
 
 ```
 → Fill: acceptance items produced by this change = ______
-→ Fill: of those, settled on the Mac = ______ items, readings = ______
+→ Fill: of those, settled on the Mac = ______ items, readings = ______ (the command and the output line that proves each)
 → Fill: really need importing to a device = ______ items, for each say why the Mac cannot settle this cell
 → Fill: "settled on the Mac" count ≥1? = yes / no　　no → probably not split; go back and split
 ```
 
 🚩 **Red flag: about to file an acceptance item that has several sub-items as a whole "🔴 on device" / "⬜ not run" without having asked the sentence above for each sub-item.**
 
-**⑤ Delivery (Required — after the write-gate passes and the file is written)**
+**⑤ Delivery and done report (Required — after the write-gate passes and the file is written)**
 
 `shortcut_build.write(..., feature="<the sentence the user will see after installing>")` prints the plist md5 itself after the write-gate passes and pops up the import dialog (only in interactive runs; headless or `SHORTCUT_NO_OPEN=1` only prints that `open` command). An update to a name that is already installed first asks the user to click Delete (「削除」 on a Japanese system) on the old copy, then opens the import for Add (「追加」); on Cancel (「キャンセル」) nothing is imported and the retry command is printed. In the same reply write:
 
@@ -117,6 +116,14 @@ Many halves of a "device only" item are **structural facts** (whether a branch c
 If the user is not at the Mac → read protocol §7.6, then send this file with SendUserFile, with the same two items in the caption.
 Before asking the user to import, check that the file exists. After the user presses Add (「追加」 on a Japanese system), confirm with `shortcuts list` (the user's reply is not needed).
 If the user asks how to import, or cannot find the dialog, re-run `open -a Shortcuts <file>` yourself — never give the user manual import steps.
+
+**Done report.** Report a shortcut change as done only when `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ac_coverage.py" --results --product "<absolute path of the product directory>"` exits 0; read the exit code directly. `write()` runs the same check and ends `⚠️ written, not accepted` otherwise; `✅ wrote`, a green audit or a passing regression script is not that check.
+Exit code not 0 → do not say done; write the per-AC table instead. Give each AC a one-line answer to "can this Mac judge it?" first: yes = a headless run whose output proves it, so run it and record `✅ pass — 「<output line>」` in the matrix (row format: `shortcut-qa` skill §3). Only the ACs this Mac cannot judge go to the user, each with exact steps (menu choices, inputs, what to look at); the user's reply is recorded the same way. An AC with no workable way to trigger it (a permission prompt that cannot be reset, an action that cannot be made to fail) goes to the user to amend. Never loosen the gate: there is no waiver, and no row is `✅ pass` without a quote.
+
+```
+→ Fill: ac_coverage --results exit code = ______ (0 → done; otherwise the lines below)
+→ Fill, one line per AC: <US-n ACm> — Mac can judge it: yes (<command> → <output line>) / no (<why>) · Result on this build: ✅ / ❌ / ⬜ · user runs: <exact steps> / —
+```
 
 ## 3. Experience / usage / QA — these three also have sources of truth, in two layers
 
@@ -141,9 +148,9 @@ The protocol does not cover "when a new story is added, how should the cases be 
 |---|---|
 | What a PRD must contain (`### US-<n>` stories, `**AC<m>` criteria) before cases are derived | the `shortcut-spec` skill |
 | Which cases one AC should split into — extracting axes, designing the technique classification, which cells must be run by the user | the `shortcut-qa` skill; its method is `${CLAUDE_PLUGIN_ROOT}/skills/shortcut-qa/references/method.md` Step 2 |
-| Does the matrix match the ACs (this is a gate; the criterion is the exit code) | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ac_coverage.py" --help` |
+| Does the matrix name every AC (the write-gate) · does every AC have a pass on this build (done) | `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ac_coverage.py" --help`; the done check is its `--results --product <dir>` mode |
 
-🚩 Red flag: treating the reconciliation gate's printed `uncovered 0` as verified. **This gate has several documented false-green forms, and each product's `ac-matrix.md` header discipline section records only some of them** — before running it, open the file of **the product you are changing**; do not count on another product's file being complete. The correct way to capture the exit code is in that section too (a pipe swallows it).
+🚩 Red flag: treating the naming gate's printed `uncovered 0` as verified — it shows each AC is named by a row, not that any case ran. Only `ac_coverage.py --results` exiting 0 shows every AC has a pass on the current build. **The naming gate has several documented false-green forms, and each product's `ac-matrix.md` header discipline section records only some of them** — before running it, open the file of **the product you are changing**; do not count on another product's file being complete. The correct way to capture the exit code is in that section too (a pipe swallows it).
 
 ## Related
 
@@ -156,3 +163,4 @@ The protocol does not cover "when a new story is added, how should the cases be 
 - [ ] ③ Wiring: C1–C6 filled with a real `audit_wiring.py` reading, or "not written"?
 - [ ] ④ On-device split: each acceptance item split into sub-items, and the Mac-settled count filled with real readings?
 - [ ] ⑤ Delivery: feature sentence and plist md5 filled from the real `write()` output, and the file checked to exist?
+- [ ] ⑤ Done report: "done" written only after `ac_coverage.py --results` exited 0; otherwise the per-AC table with "can this Mac judge it?" answered for every AC?

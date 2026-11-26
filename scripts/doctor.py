@@ -3,7 +3,7 @@
 
     python3 doctor.py                         # checks + corpus roots + the next command; exit 1 if anything is missing
     python3 doctor.py --setup                 # asks once (TTY) which QA every build runs, writes ./.shortcut-dev.json
-    python3 doctor.py --setup --qa builtin    # coverage gate (specs/PRD.md + specs/ac-matrix.md) + scripts/*regression*.py
+    python3 doctor.py --setup --qa builtin    # every AC named, then passed on the written file (specs/PRD.md + specs/ac-matrix.md) + scripts/*regression*.py
     python3 doctor.py --setup --qa own --regression-cmd "pytest -q tests/test_shortcut.py"   # your own test command
     python3 doctor.py --setup --qa none       # wiring audit and real-sample check only; prints the risk of no tests
     python3 doctor.py --selftest              # tempdir only
@@ -26,7 +26,7 @@ import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
-CHOICES = {'builtin': 'coverage gate + the product\'s scripts/*regression*.py (the shortcut-qa skill builds both)',
+CHOICES = {'builtin': 'every acceptance criterion named by a case and, after the write, passed on that file (ac_coverage.py) + the product\'s scripts/*regression*.py (the shortcut-qa skill builds both)',
            'own': 'your own test command, run on every build',
            'none': 'wiring audit and real-sample check only; no spec or regression tests'}
 NONE_RISK = ('Without tests, nothing checks the spec\'s acceptance criteria or your regression script, so a change can '

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1142 500" width="1142" height="500" role="img" aria-label="How the kit builds and updates a shortcut: you describe a new shortcut or a change in plain words. 0 Claude Code writes the spec with the shortcut-spec skill: it asks who will use it, what for and why, recommends how to build it and flags what the platform can't do, saved as specs/PRD.md. You approve the spec; nothing is built until you do. Then Claude Code, on its own: 1 builds or edits the shortcut with the shortcut-dev skill, copying each action's settings from a real example (shortcut_action_index.py, examples/action-library, shortcut_io.py); 2 tests it, run by shortcut_build.py: wiring audit (audit_wiring.py), spec coverage (ac_coverage.py, with test cases from the shortcut-qa skill), regression script, and real-sample check (shortcut_action_index.py); 3 saves the signed file only when every test passes and opens the import dialog. A failed test saves nothing; it fixes and retests. You click Add and use it on your iPhone; the next change starts again. Before the first build, doctor.py checks your Mac and sets up your tests.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1142 500" width="1142" height="500" role="img" aria-label="How the kit builds and updates a shortcut: you describe a new shortcut or a change in plain words. 0 Claude Code writes the spec with the shortcut-spec skill: it asks who will use it, what for and why, recommends how to build it and flags what the platform can't do, saved as specs/PRD.md. You approve the spec; nothing is built until you do. Then Claude Code, on its own: 1 builds or edits the shortcut with the shortcut-dev skill, copying each action's settings from a real example (shortcut_action_index.py, examples/action-library, shortcut_io.py); 2 tests it, run by shortcut_build.py: wiring audit (audit_wiring.py), every criterion named by a case (ac_coverage.py, with test cases from the shortcut-qa skill), regression script, and real-sample check (shortcut_action_index.py); 3 saves the signed file only when the build checks pass and opens the import dialog. A failed check saves nothing; it fixes and retests. You click Add and run the cases your Mac cannot judge; the change is done when every acceptance criterion has a recorded pass on that file; the next change starts again. Before the first build, doctor.py checks your Mac and sets up your tests.">
 <style>
 :root{--bg:#FFFFFF;--ink:#16150F;--sub:#5A5547;--line:#8A8576;--step:#F7F6F2;--stepline:#D6D3C9;--teal:#0B6E57;--tealbg:#E6F1EC;--amber:#8A5A00;--amberbg:#FBF3E4;--red:#A3352B;--code:#0B4F7A;}
 @media (prefers-color-scheme:dark){:root{--bg:#0D1117;--ink:#EFEDE6;--sub:#C9C4B6;--line:#8C877A;--step:#1D1B15;--stepline:#3B382E;--teal:#3FB592;--tealbg:#13291F;--amber:#E0A93B;--amberbg:#2A2112;--red:#E07A6E;--code:#7CC4F0;}}
@@ -81,7 +81,7 @@ svg{font-family:ui-sans-serif,-apple-system,"Segoe UI",Helvetica,Arial,sans-seri
 <text class="t" x="608" y="164">Tests it</text>
 <text class="s" x="608" y="184">run by <tspan class="c">shortcut_build.py</tspan></text>
 <rect class="pill" x="601" y="196" width="179" height="40" rx="10"/><text class="p" x="612" y="212">wiring audit</text><text class="c" x="612" y="228">audit_wiring.py</text>
-<rect class="pill" x="601" y="240" width="179" height="40" rx="10"/><text class="p" x="612" y="256">spec coverage</text><text class="c" x="612" y="272">ac_coverage.py</text>
+<rect class="pill" x="601" y="240" width="179" height="40" rx="10"/><text class="p" x="612" y="256">every AC named</text><text class="c" x="612" y="272">ac_coverage.py</text>
 <rect class="pill" x="601" y="284" width="179" height="40" rx="10"/><text class="p" x="612" y="300">regression</text><text class="c" x="612" y="316">your *regression*.py</text>
 <rect class="pill" x="601" y="328" width="179" height="40" rx="10"/><text class="p" x="612" y="344">real-sample check</text><text class="c" x="612" y="360">shortcut_action_index.py</text>
 <line class="rule" x1="608" y1="376" x2="772" y2="376"/>
@@ -91,8 +91,8 @@ svg{font-family:ui-sans-serif,-apple-system,"Segoe UI",Helvetica,Arial,sans-seri
 <text class="num" x="828" y="138">3</text>
 <text class="t" x="828" y="164">Saves the</text>
 <text class="t" x="828" y="186">signed file</text>
-<text class="s" x="828" y="208">only when every</text>
-<text class="s" x="828" y="224">test passes, then</text>
+<text class="s" x="828" y="208">only when the build</text>
+<text class="s" x="828" y="224">checks pass, then</text>
 <text class="s" x="828" y="240">opens the import</text>
 <text class="s" x="828" y="256">dialog</text>
 <line class="rule" x1="828" y1="282" x2="940" y2="282"/>
@@ -102,7 +102,7 @@ svg{font-family:ui-sans-serif,-apple-system,"Segoe UI",Helvetica,Arial,sans-seri
 <text class="c" x="828" y="356">shortcuts sign</text>
 <text class="s" x="952" y="472" text-anchor="end">.py files are in scripts/</text>
 <path class="edge fail" d="M690 420 C690 462 473 462 473 428"/><path class="arrow fail" d="M473 422 l-6 10 h12z"/>
-<text class="lab fail" x="581" y="472" text-anchor="middle">a test fails → nothing is saved; it fixes and retests</text>
+<text class="lab fail" x="581" y="472" text-anchor="middle">a check fails → nothing is saved; it fixes and retests</text>
 <rect class="you" x="998" y="112" width="128" height="308" rx="14"/>
 <text class="ka" x="1012" y="140">YOU</text>
 <text class="t" x="1012" y="178">Use it on</text>
@@ -110,4 +110,9 @@ svg{font-family:ui-sans-serif,-apple-system,"Segoe UI",Helvetica,Arial,sans-seri
 <text class="s" x="1012" y="226">one click on</text>
 <text class="s" x="1012" y="244">Add imports it;</text>
 <text class="s" x="1012" y="262">iCloud syncs it</text>
+<line class="rule" x1="1012" y1="290" x2="1112" y2="290"/>
+<text class="s" x="1012" y="314">runs the cases</text>
+<text class="s" x="1012" y="330">the Mac can't;</text>
+<text class="s" x="1012" y="346">done when every</text>
+<text class="s" x="1012" y="362">criterion passes</text>
 </svg>

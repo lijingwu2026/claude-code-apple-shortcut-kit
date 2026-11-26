@@ -93,7 +93,19 @@ python3 ac_coverage.py --pairs --matrix <file> [--matrix <more>] [--json]
 
 Uncovered pairs = every value pair of every two axes, minus selected, minus waived. Exit code = uncovered pairs plus dangling tokens (a cell naming an undeclared axis or value), capped at 255.
 
-**Boundary of the tool.** It checks that each AC is named, not that the cases test it correctly, and it cannot tell whether the axes were fully extracted (that is Step 2). All green means nothing was silently left out, not that the acceptance is sufficient.
+**`--results --product <dir>`** answers a third question: did each AC pass on the file that ships? It is the done test for a product that ships a file (a Shortcut).
+
+```
+python3 ac_coverage.py --results --product <dir>
+```
+
+`<dir>` holds `specs/PRD.md` and `specs/ac-matrix.md`. The matrix is a table whose header has the columns `Covers`, `File` (the shipped file, relative to `<dir>`), `Build` (that file's plist md5 when the case ran) and `Result` (`✅ pass`, `❌ fail` or `⬜ not run`); other columns are ignored.
+
+- An AC passes only when it has at least one row, every `Covers` row for it is `✅ pass` with a non-empty `「…」` quote in the cell, and every row's `Build` equals the file's current md5. A pass on an older md5 is stale.
+- AC references are read only from `Covers`. Rows whose `File` is under `probes/` never count. There is no waiver.
+- Exit code: 0 every AC passed · 1 some AC did not · 2 error (fails closed) · 3 matrix not in results format.
+
+**Boundary of the tool.** It checks that each AC is named, not that the cases test it correctly, and it cannot tell whether the axes were fully extracted (that is Step 2). All green means nothing was silently left out, not that the acceptance is sufficient. `--results` adds that a pass was recorded on the current build; the quote is checked for form, not truth.
 
 ## Step 5: build the regression
 
